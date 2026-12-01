@@ -27,127 +27,154 @@ export component QuickPasteWindow inherits Window {
     callback close_window();
     callback search_edited(string);
 
+    public function focus_search() {
+        search_field.focus();
+    }
+
     forward-focus: search_field;
 
-    Rectangle {
-        border-width: 1px;
-        border-color: Theme.border;
-        border-radius: Theme.radius_lg;
-        clip: true;
-
-        VerticalLayout {
-            // Search header (Standardized 54px cmdk/Raycast search header)
-            Rectangle {
-                height: 54px;
-
-                Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.border;
-                }
-
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-
-                    search_field := LineEdit {
-                        text: root.search_text;
-                        placeholder-text: "Type to search snippets… (Enter to paste, Esc to close)";
-                        font-size: 13px;
-                        height: Theme.input_h;
-                        y: (parent.height - self.height) / 2;
-                        edited => {
-                            root.search_text = self.text;
-                            root.search_edited(self.text);
-                        }
-                        accepted => {
-                            if root.snippets.length > 0 && root.active_index >= 0 && root.active_index < root.snippets.length {
-                                root.choose_snippet(root.snippets[root.active_index].id);
-                            }
-                        }
-                    }
-                }
+    qp_scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close_window();
+                return accept;
             }
+            if event.text == Key.DownArrow {
+                if root.snippets.length > 0 {
+                    root.active_index = Math.min(root.snippets.length - 1, root.active_index + 1);
+                }
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                if root.snippets.length > 0 {
+                    root.active_index = Math.max(0, root.active_index - 1);
+                }
+                return accept;
+            }
+            reject
+        }
 
-            // Results list
-            ScrollView {
-                VerticalLayout {
-                    padding-top: 4px;
-                    padding-bottom: 4px;
-                    spacing: 2px;
+        Rectangle {
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius_lg;
+            clip: true;
 
-                    if root.snippets.length == 0: Rectangle {
-                        height: 120px;
-                        Text {
-                            text: "No snippets found";
-                            font-size: 13px;
-                            color: Theme.text_muted;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+            VerticalLayout {
+                // Search header (Standardized 54px cmdk/Raycast search header)
+                Rectangle {
+                    height: 54px;
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
                     }
 
-                    for item[index] in root.snippets: Rectangle {
-                        height: 52px;
-                        border-radius: Theme.radius_md;
-                        background: root.active_index == index ?
-                            Theme.surface_elevated :
-                            (row_touch.has-hover ? Theme.surface_elevated.transparentize(50%) : Colors.transparent);
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
 
-                        row_touch := TouchArea {
-                            clicked => { root.choose_snippet(item.id); }
-                            pointer-event(event) => {
-                                if event.kind == PointerEventKind.move {
-                                    root.active_index = index;
+                        search_field := LineEdit {
+                            text: root.search_text;
+                            placeholder-text: "Type to search snippets… (↑/↓ navigate, Enter to copy, Esc to close)";
+                            font-size: 13px;
+                            height: Theme.input_h;
+                            y: (parent.height - self.height) / 2;
+                            edited => {
+                                root.search_text = self.text;
+                                root.active_index = 0;
+                                root.search_edited(self.text);
+                            }
+                            accepted => {
+                                if root.snippets.length > 0 && root.active_index >= 0 && root.active_index < root.snippets.length {
+                                    root.choose_snippet(root.snippets[root.active_index].id);
                                 }
                             }
                         }
+                    }
+                }
 
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            alignment: space-between;
+                // Results list
+                ScrollView {
+                    VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 2px;
 
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-                                y: (parent.height - self.height) / 2;
+                        if root.snippets.length == 0: Rectangle {
+                            height: 120px;
+                            Text {
+                                text: "No snippets found";
+                                font-size: 13px;
+                                color: Theme.text_muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
 
-                                Text {
-                                    text: item.title == "" ? "Untitled Snippet" : item.title;
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                    color: root.active_index == index ? Theme.accent : Theme.text_primary;
-                                    overflow: elide;
-                                }
+                        for item[index] in root.snippets: Rectangle {
+                            height: 52px;
+                            border-radius: Theme.radius_md;
+                            background: root.active_index == index ?
+                                Theme.surface_elevated :
+                                (row_touch.has-hover ? Theme.surface_elevated.transparentize(50%) : Colors.transparent);
 
-                                Text {
-                                    text: item.preview;
-                                    font-size: 11px;
-                                    color: Theme.text_muted;
-                                    overflow: elide;
+                            row_touch := TouchArea {
+                                clicked => { root.choose_snippet(item.id); }
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.move {
+                                        root.active_index = index;
+                                    }
                                 }
                             }
 
-                            if item.group_name != "": Rectangle {
-                                height: 18px;
-                                border-radius: Theme.radius_sm;
-                                background: Theme.surface;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                y: (parent.height - self.height) / 2;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: space-between;
 
-                                HorizontalLayout {
-                                    padding-left: 6px;
-                                    padding-right: 6px;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    y: (parent.height - self.height) / 2;
 
                                     Text {
-                                        text: item.group_name;
-                                        font-size: 10px;
+                                        text: item.title == "" ? "Untitled Snippet" : item.title;
+                                        font-size: 13px;
                                         font-weight: 600;
-                                        letter-spacing: 0.5px;
-                                        color: Theme.text_secondary;
-                                        vertical-alignment: center;
+                                        color: root.active_index == index ? Theme.accent : Theme.text_primary;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: item.preview;
+                                        font-size: 11px;
+                                        color: Theme.text_muted;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if item.group_name != "": Rectangle {
+                                    height: 18px;
+                                    border-radius: Theme.radius_sm;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    y: (parent.height - self.height) / 2;
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+
+                                        Text {
+                                            text: item.group_name;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            letter-spacing: 0.5px;
+                                            color: Theme.text_secondary;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

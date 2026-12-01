@@ -20,6 +20,10 @@ export component SnippetList inherits Rectangle {
     callback open_settings();
     callback search_edited(string);
 
+    public function focus_search() {
+        search_input.focus();
+    }
+
     background: Theme.surface.transparentize(20%);
 
     VerticalLayout {

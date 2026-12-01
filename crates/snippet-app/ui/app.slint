@@ -51,6 +51,7 @@ export component MainWindow inherits Window {
     in property <string> detail_detected_language: "";
     in property <[HighlightLine]> detail_highlighted_lines: [];
     in-out property <bool> detail_is_editing: false;
+    in property <bool> detail_is_autofill_loading: false;
     in property <bool> is_copied: false;
     in property <[RelatedItem]> related_snippets: [];
 
@@ -100,89 +101,128 @@ export component MainWindow inherits Window {
     callback persist_widths(int, int);
     callback delete_detail_image(int);
     callback edit_detail_text_body(string);
+    callback ai_autofill_snippet();
 
-    // Background wallpaper for Persona 5 & Cyberpunk themes
-    if Theme.has_bg_image: Image {
-        width: 100%;
-        height: 100%;
-        source: Theme.active_bg_image;
-        image-fit: cover;
-        opacity: 0.18;
-    }
+    forward-focus: root_scope;
 
-    // Main 3-column layout
-    HorizontalLayout {
-        // 1. Sidebar (Fixed width, never squished)
-        Sidebar {
-            width: root.sidebar_width;
-            horizontal-stretch: 0;
-            groups: root.groups;
-            selected_group: root.selected_group;
-            all_count: root.all_count;
-            select_group(g) => { root.select_group(g); }
+    root_scope := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "k" || event.text == "K") {
+                snippet_list.focus_search();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "n" || event.text == "N") {
+                root.add_snippet();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "e" || event.text == "E") {
+                if root.selected_snippet_id != "" {
+                    root.detail_is_editing = !root.detail_is_editing;
+                }
+                return accept;
+            }
+            if event.text == Key.Escape {
+                if root.is_settings_open {
+                    root.is_settings_open = false;
+                    return accept;
+                }
+                if root.is_ai_open && !root.is_ai_loading {
+                    root.is_ai_open = false;
+                    return accept;
+                }
+                if root.detail_is_editing {
+                    root.detail_is_editing = false;
+                    return accept;
+                }
+            }
+            reject
         }
 
-        // Divider 1
-        ResizeHandle {
-            moved(delta) => {
-                root.sidebar_width = Math.max(160px, Math.min(450px, root.sidebar_width + delta));
-                root.persist_widths(root.sidebar_width / 1px, root.list_width / 1px);
-            }
-            double_clicked => {
-                root.sidebar_width = 240px;
-                root.persist_widths(240, root.list_width / 1px);
-            }
+        // Background wallpaper for Persona 5 & Cyberpunk themes
+        if Theme.has_bg_image: Image {
+            width: 100%;
+            height: 100%;
+            source: Theme.active_bg_image;
+            image-fit: cover;
+            opacity: 0.18;
         }
 
-        // 2. Snippet List (Fixed width, never squished)
-        SnippetList {
-            width: root.list_width;
-            horizontal-stretch: 0;
-            snippets: root.snippets;
-            selected_id: root.selected_snippet_id;
-            search_query <=> root.search_query;
-            select_snippet(id) => { root.select_snippet(id); }
-            add_snippet => { root.add_snippet(); }
-            open_ai => { root.is_ai_open = true; }
-            open_settings => { root.is_settings_open = true; }
-            search_edited(q) => { root.search_edited(q); }
-        }
-
-        // Divider 2
-        ResizeHandle {
-            moved(delta) => {
-                root.list_width = Math.max(220px, Math.min(500px, root.list_width + delta));
-                root.persist_widths(root.sidebar_width / 1px, root.list_width / 1px);
+        // Main 3-column layout
+        HorizontalLayout {
+            // 1. Sidebar (Fixed width, never squished)
+            Sidebar {
+                width: root.sidebar_width;
+                horizontal-stretch: 0;
+                groups: root.groups;
+                selected_group: root.selected_group;
+                all_count: root.all_count;
+                select_group(g) => { root.select_group(g); }
             }
-            double_clicked => {
-                root.list_width = 320px;
-                root.persist_widths(root.sidebar_width / 1px, 320);
-            }
-        }
 
-        // 3. Detail View (Fills remaining space, seamless and smooth)
-        DetailView {
-            horizontal-stretch: 1;
-            min-width: 350px;
-            snippet_id: root.selected_snippet_id;
-            title <=> root.detail_title;
-            group <=> root.detail_group;
-            content <=> root.detail_content;
-            language <=> root.detail_language;
-            detected_language: root.detail_detected_language;
-            highlighted_lines: root.detail_highlighted_lines;
-            is_editing <=> root.detail_is_editing;
-            is_copied: root.is_copied;
-            related_snippets: root.related_snippets;
-            has_images: root.detail_has_images;
-            images: root.detail_images;
-            text_body <=> root.detail_text_body;
-            save(t, g, c, l) => { root.save_snippet(t, g, c, l); }
-            copy_snippet => { root.copy_snippet(); }
-            delete_snippet => { root.delete_snippet(); }
-            select_related(id) => { root.select_snippet(id); }
-            delete_image(idx) => { root.delete_detail_image(idx); }
-            text_body_edited(txt) => { root.edit_detail_text_body(txt); }
+            // Divider 1
+            ResizeHandle {
+                moved(delta) => {
+                    root.sidebar_width = Math.max(160px, Math.min(450px, root.sidebar_width + delta));
+                    root.persist_widths(root.sidebar_width / 1px, root.list_width / 1px);
+                }
+                double_clicked => {
+                    root.sidebar_width = 240px;
+                    root.persist_widths(240, root.list_width / 1px);
+                }
+            }
+
+            // 2. Snippet List (Fixed width, never squished)
+            snippet_list := SnippetList {
+                width: root.list_width;
+                horizontal-stretch: 0;
+                snippets: root.snippets;
+                selected_id: root.selected_snippet_id;
+                search_query <=> root.search_query;
+                select_snippet(id) => { root.select_snippet(id); }
+                add_snippet => { root.add_snippet(); }
+                open_ai => { root.is_ai_open = true; }
+                open_settings => { root.is_settings_open = true; }
+                search_edited(q) => { root.search_edited(q); }
+            }
+
+            // Divider 2
+            ResizeHandle {
+                moved(delta) => {
+                    root.list_width = Math.max(220px, Math.min(500px, root.list_width + delta));
+                    root.persist_widths(root.sidebar_width / 1px, root.list_width / 1px);
+                }
+                double_clicked => {
+                    root.list_width = 320px;
+                    root.persist_widths(root.sidebar_width / 1px, 320);
+                }
+            }
+
+            // 3. Detail View (Fills remaining space, seamless and smooth)
+            DetailView {
+                horizontal-stretch: 1;
+                min-width: 350px;
+                snippet_id: root.selected_snippet_id;
+                title <=> root.detail_title;
+                group <=> root.detail_group;
+                content <=> root.detail_content;
+                language <=> root.detail_language;
+                detected_language: root.detail_detected_language;
+                highlighted_lines: root.detail_highlighted_lines;
+                is_editing <=> root.detail_is_editing;
+                is_autofill_loading: root.detail_is_autofill_loading;
+                is_copied: root.is_copied;
+                related_snippets: root.related_snippets;
+                has_images: root.detail_has_images;
+                images: root.detail_images;
+                text_body <=> root.detail_text_body;
+                save(t, g, c, l) => { root.save_snippet(t, g, c, l); }
+                copy_snippet => { root.copy_snippet(); }
+                delete_snippet => { root.delete_snippet(); }
+                ai_autofill => { root.ai_autofill_snippet(); }
+                select_related(id) => { root.select_snippet(id); }
+                delete_image(idx) => { root.delete_detail_image(idx); }
+                text_body_edited(txt) => { root.edit_detail_text_body(txt); }
+            }
         }
     }
 

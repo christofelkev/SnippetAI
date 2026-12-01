@@ -25,7 +25,7 @@ export component SettingsModal inherits Rectangle {
 
         modal_card := Rectangle {
             width: 500px;
-            height: 470px;
+            height: 540px;
             background: Theme.surface;
             border-radius: Theme.radius_xl;
             border-width: 1px;
@@ -35,7 +35,7 @@ export component SettingsModal inherits Rectangle {
 
             VerticalLayout {
                 padding: 24px;
-                spacing: 16px;
+                spacing: 14px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -106,6 +106,18 @@ export component SettingsModal inherits Rectangle {
                         placeholder-text: "sk-...";
                         input-type: password;
                         edited => { root.api_key = self.text; }
+                    }
+                }
+
+                // Model Override
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Model Override (Optional)"; font-size: 12px; font-weight: 500; color: Theme.text_secondary; }
+                    model_field := LineEdit {
+                        height: Theme.input_h;
+                        text: root.model_override;
+                        placeholder-text: "Default (e.g. gpt-4o-mini, deepseek-chat)";
+                        edited => { root.model_override = self.text; }
                     }
                 }
 

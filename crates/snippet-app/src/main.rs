@@ -5,16 +5,18 @@ mod clipboard;
 mod highlight;
 mod hotkey;
 mod instance;
+mod tray;
 
 use std::sync::Arc;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use snippet_core::db::Database;
 use snippet_core::storage::{backup_db_if_exists, get_app_dir};
-use snippet_core::ai::group_snippets;
+use snippet_core::ai::{generate_metadata, group_snippets};
 use crate::app_state::AppState;
 use crate::clipboard::copy_clean_code;
 use crate::hotkey::HotkeyManager;
 use crate::instance::SingleInstanceGuard;
+use crate::tray::TrayAction;
 
 slint::include_modules!();
 
@@ -44,6 +46,27 @@ fn trigger_toast(mw: &MainWindow, msg: &str, is_err: bool) {
             mw.invoke_hide_toast();
         }
     });
+}
+
+fn load_model_override(db: &Database) -> Option<String> {
+    db.get_setting("ai_model_override")
+        .unwrap_or_default()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn open_quickpaste_window(state: &AppState, qp: &QuickPasteWindow) {
+    qp.set_search_text(SharedString::default());
+    qp.set_active_index(0);
+    state.update_quickpaste(qp, "");
+    let _ = qp.show();
+    qp.invoke_focus_search();
+    crate::instance::focus_existing_instance("Quick Paste");
+}
+
+fn show_and_focus_main(mw: &MainWindow) {
+    let _ = mw.show();
+    crate::instance::focus_existing_instance("SnippetAI");
 }
 
 #[tokio::main]
@@ -104,6 +127,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(Some(key)) = db.get_setting("ai_api_key") {
         main_window.set_setting_api_key(SharedString::from(key));
     }
+    if let Ok(Some(model)) = db.get_setting("ai_model_override") {
+        main_window.set_setting_model_override(SharedString::from(model));
+    }
     if let Ok(Some(hk)) = db.get_setting("global_hotkey") {
         main_window.set_setting_hotkey(SharedString::from(hk));
     }
@@ -136,6 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         main_window.on_select_snippet(move |id| {
             if let Some(mw) = mw_weak.upgrade() {
                 *state.selected_id.lock().unwrap() = id.to_string();
+                mw.set_detail_is_editing(false);
                 state.update_ui(&mw);
             }
         });
@@ -412,11 +439,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mw_weak = main_window.as_weak();
         let qp_weak = quickpaste_window.as_weak();
         let hotkey_manager_clone = hotkey_manager.clone();
-        main_window.on_save_settings(move |theme_id, prov, key, _model, hk| {
+        main_window.on_save_settings(move |theme_id, prov, key, model, hk| {
             let theme_str = theme_id_to_str(theme_id);
             let _ = state.db.set_setting("app_theme", theme_str);
             let _ = state.db.set_setting("ai_provider", prov.as_str());
             let _ = state.db.set_setting("ai_api_key", key.as_str());
+            let _ = state.db.set_setting("ai_model_override", model.as_str().trim());
             let _ = state.db.set_setting("global_hotkey", hk.as_str());
 
             // Dynamically rebind hotkey if changed
@@ -462,9 +490,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tokio::spawn(async move {
                     let prov = state_clone.db.get_setting("ai_provider").unwrap_or_default().unwrap_or_else(|| "deepseek".to_string());
                     let api_key = state_clone.db.get_setting("ai_api_key").unwrap_or_default().unwrap_or_default();
+                    let model_override = load_model_override(&state_clone.db);
                     let snippets = state_clone.all_snippets.lock().unwrap().clone();
 
-                    let result = group_snippets(&state_clone.http_client, &prov, &api_key, None, &snippets).await;
+                    let result = group_snippets(&state_clone.http_client, &prov, &api_key, model_override.as_deref(), &snippets).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(window) = mw_weak_inner.upgrade() {
                             window.set_is_ai_loading(false);
@@ -514,6 +543,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    {
+        let state = state.clone();
+        let mw_weak = main_window.as_weak();
+        main_window.on_ai_autofill_snippet(move || {
+            if let Some(mw) = mw_weak.upgrade() {
+                let selected_id = state.selected_id.lock().unwrap().clone();
+                if selected_id.is_empty() {
+                    return;
+                }
+                let content = mw.get_detail_content().to_string();
+                let clean_content = snippet_core::content::strip_image_markdown(&content);
+                if clean_content.trim().is_empty() {
+                    trigger_toast(&mw, "Add some code before running AI Auto-Fill", true);
+                    return;
+                }
+
+                let api_key = state.db.get_setting("ai_api_key").unwrap_or_default().unwrap_or_default();
+                if api_key.trim().is_empty() {
+                    trigger_toast(&mw, "Set your AI API Key in Settings first", true);
+                    return;
+                }
+
+                mw.set_detail_is_autofill_loading(true);
+                let state_clone = state.clone();
+                let mw_weak_inner = mw.as_weak();
+                let target_id = selected_id.clone();
+
+                tokio::spawn(async move {
+                    let prov = state_clone.db.get_setting("ai_provider").unwrap_or_default().unwrap_or_else(|| "deepseek".to_string());
+                    let model_override = load_model_override(&state_clone.db);
+                    let result = generate_metadata(
+                        &state_clone.http_client,
+                        &prov,
+                        &api_key,
+                        model_override.as_deref(),
+                        &clean_content,
+                    ).await;
+
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(window) = mw_weak_inner.upgrade() {
+                            window.set_detail_is_autofill_loading(false);
+                            match result {
+                                Ok(meta) => {
+                                    let title_opt = (!meta.title.is_empty()).then_some(meta.title.as_str());
+                                    let group_opt = (!meta.group.is_empty()).then_some(meta.group.as_str());
+                                    let lang_opt = (!meta.language.is_empty()).then_some(meta.language.as_str());
+
+                                    let _ = state_clone.db.update_snippet(
+                                        &target_id,
+                                        title_opt,
+                                        None,
+                                        group_opt,
+                                        lang_opt,
+                                    );
+                                    state_clone.reload_snippets();
+                                    state_clone.update_ui(&window);
+                                    trigger_toast(&window, "AI Auto-Fill updated metadata!", false);
+                                }
+                                Err(err) => {
+                                    trigger_toast(&window, &format!("AI Auto-Fill failed: {}", err), true);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+
     // 7. Setup QuickPaste Window Callbacks
     {
         let state = state.clone();
@@ -521,6 +619,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         quickpaste_window.on_search_edited(move |q| {
             if let Some(qp) = qp_weak.upgrade() {
                 state.update_quickpaste(&qp, q.as_str());
+            }
+        });
+    }
+
+    {
+        let qp_weak = quickpaste_window.as_weak();
+        quickpaste_window.on_close_window(move || {
+            if let Some(qp) = qp_weak.upgrade() {
+                let _ = qp.hide();
             }
         });
     }
@@ -539,20 +646,83 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // 8. Event-Driven Background Worker for Global Hotkey (0% Idle CPU)
+    // 8. System Tray Icon & Menu
+    let tray_icon_img = main_window.global::<Theme>().get_app_icon();
+    let mw_weak_tray = main_window.as_weak();
+    let qp_weak_tray = quickpaste_window.as_weak();
+    let state_tray = state.clone();
+    let _tray_controller = match crate::tray::create_tray(tray_icon_img, move |action| {
+        let mw_weak = mw_weak_tray.clone();
+        let qp_weak = qp_weak_tray.clone();
+        let state = state_tray.clone();
+        let _ = slint::invoke_from_event_loop(move || match action {
+            TrayAction::ShowMain => {
+                if let Some(mw) = mw_weak.upgrade() {
+                    show_and_focus_main(&mw);
+                }
+            }
+            TrayAction::QuickPaste => {
+                if let Some(qp) = qp_weak.upgrade() {
+                    open_quickpaste_window(&state, &qp);
+                }
+            }
+            TrayAction::Quit => {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }) {
+        Ok(controller) => Some(controller),
+        Err(err) => {
+            eprintln!("Failed to initialize system tray icon: {}", err);
+            None
+        }
+    };
+    let has_tray = _tray_controller.is_some();
+
+    // 9. Window Close Interception (Minimize to System Tray if active)
+    {
+        let mw_weak = main_window.as_weak();
+        main_window.window().on_close_requested(move || {
+            if has_tray {
+                if let Some(mw) = mw_weak.upgrade() {
+                    let _ = mw.hide();
+                }
+            } else {
+                let _ = slint::quit_event_loop();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    {
+        let qp_weak = quickpaste_window.as_weak();
+        quickpaste_window.window().on_close_requested(move || {
+            if let Some(qp) = qp_weak.upgrade() {
+                let _ = qp.hide();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    // 10. Event-Driven Background Worker for Global Hotkey (0% Idle CPU)
     let qp_weak_hotkey = quickpaste_window.as_weak();
+    let state_hotkey = state.clone();
     let hotkey_receiver = global_hotkey::GlobalHotKeyEvent::receiver().clone();
     std::thread::spawn(move || {
-        while let Ok(_event) = hotkey_receiver.recv() {
+        while let Ok(event) = hotkey_receiver.recv() {
+            if event.state != global_hotkey::HotKeyState::Pressed {
+                continue;
+            }
             let qp_weak = qp_weak_hotkey.clone();
+            let state = state_hotkey.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(qp) = qp_weak.upgrade() {
-                    let _ = qp.show();
+                    open_quickpaste_window(&state, &qp);
                 }
             });
         }
     });
 
-    main_window.run()?;
+    main_window.show()?;
+    slint::run_event_loop_until_quit()?;
     Ok(())
 }

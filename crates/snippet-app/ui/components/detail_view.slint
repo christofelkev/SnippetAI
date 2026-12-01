@@ -34,6 +34,7 @@ export component DetailView inherits Rectangle {
 
     in property <[string]> languages: ["auto", "bash", "javascript", "typescript", "python", "json", "sql", "rust", "go", "html", "css", "yaml", "markdown"];
     in property <bool> is_copied: false;
+    in property <bool> is_autofill_loading: false;
     in property <[RelatedItem]> related_snippets: [];
 
     in property <bool> has_images: false;
@@ -43,6 +44,7 @@ export component DetailView inherits Rectangle {
     callback save(string, string, string, string); // title, group, content, language
     callback copy_snippet();
     callback delete_snippet();
+    callback ai_autofill();
     callback select_related(string); // id
     callback delete_image(int);
     callback text_body_edited(string);
@@ -150,6 +152,41 @@ export component DetailView inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: center;
+
+                    // AI Auto-Fill button
+                    autofill_btn := Rectangle {
+                        height: Theme.btn_h_sm;
+                        min-width: 88px;
+                        border-radius: Theme.radius_md;
+                        background: root.is_autofill_loading ?
+                            Theme.surface_elevated :
+                            (autofill_touch.has-hover ? Theme.surface_elevated : Theme.surface);
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        autofill_touch := TouchArea {
+                            clicked => {
+                                if !root.is_autofill_loading {
+                                    root.ai_autofill();
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            Text {
+                                text: root.is_autofill_loading ? "⏳ Thinking..." : "✨ Auto-Fill";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: root.is_autofill_loading ? Theme.text_muted : Theme.text_secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
 
                     // Mode Toggle Button (Preview / Edit)
                     mode_btn := Rectangle {
